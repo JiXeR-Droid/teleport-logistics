@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.24
+
+- Fixed teleporters losing their copied route when several are placed at once, for example with Smart!. Only the first one kept the route and the rest were Unassigned. ([#7](https://github.com/josh-tf/teleport-logistics/issues/7))
+- Teleporters already placed without a route are not repaired. Set their route again, or copy and paste it from a working one.
+
 ## 0.5.23
 
 - Fixed copies of a hub blueprint losing routes on large networks. The limit of 256 routes covered the whole network, so once it was reached a newly placed copy was missing some or all of its routes, and the endpoints on them moved nothing. Nothing in the game said so.
