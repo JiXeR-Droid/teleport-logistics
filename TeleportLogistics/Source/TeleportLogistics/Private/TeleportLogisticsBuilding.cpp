@@ -1008,7 +1008,12 @@ bool ATeleportLogisticsEndpoint::PasteSettings_Implementation(UFGFactoryClipboar
     auto *Remote = Cast<UTeleportLogisticsRemoteCall>(Player->GetRemoteCallObjectOfClass(UTeleportLogisticsRemoteCall::StaticClass()));
     if (!Remote)
         return false;
-    Remote->ServerPasteRoute(this, TeleportLogisticsSettings->RouteId);
+    // The build gun pastes the sampled settings on the server, onto every building of a placement
+    // in one frame. The write limit let only the first of a Smart! row through (issue 7).
+    if (HasAuthority())
+        Remote->PasteRoute(this, TeleportLogisticsSettings->RouteId);
+    else
+        Remote->ServerPasteRoute(this, TeleportLogisticsSettings->RouteId);
     return true; // Accepted for server validation; not an optimistic local mutation.
 }
 

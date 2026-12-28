@@ -23,6 +23,8 @@ class TELEPORTLOGISTICS_API UTeleportLogisticsRemoteCall : public UFGRemoteCallO
     void ServerConfigure(ATeleportLogisticsEndpoint *Endpoint, FGuid Channel, const FString &Route, const FString &Label);
     UFUNCTION(Server, Reliable, WithValidation)
     void ServerPasteRoute(ATeleportLogisticsEndpoint *Endpoint, FGuid Route);
+    /** Server only, without the reach and rate checks a client's request gets. */
+    void PasteRoute(ATeleportLogisticsEndpoint *Endpoint, FGuid Route);
     UFUNCTION(Server, Reliable, WithValidation)
     void ServerToggle(ATeleportLogisticsEndpoint *Endpoint);
     UFUNCTION(Server, Reliable, WithValidation)

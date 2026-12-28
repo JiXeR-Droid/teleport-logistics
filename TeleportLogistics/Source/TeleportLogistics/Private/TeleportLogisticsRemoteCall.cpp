@@ -291,8 +291,11 @@ bool UTeleportLogisticsRemoteCall::ServerPasteRoute_Validate(ATeleportLogisticsE
 }
 void UTeleportLogisticsRemoteCall::ServerPasteRoute_Implementation(ATeleportLogisticsEndpoint *Endpoint, FGuid Route)
 {
-    if (!WriteAllowed(Endpoint))
-        return;
+    if (WriteAllowed(Endpoint))
+        PasteRoute(Endpoint, Route);
+}
+void UTeleportLogisticsRemoteCall::PasteRoute(ATeleportLogisticsEndpoint *Endpoint, FGuid Route)
+{
     auto *Network = ATeleportLogisticsSubsystem::Get(GetWorld());
     if (!Network)
         return;
