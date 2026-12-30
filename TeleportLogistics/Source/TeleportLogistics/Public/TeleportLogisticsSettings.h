@@ -3,21 +3,31 @@
 #include "Configuration/ModConfiguration.h"
 #include "TeleportLogisticsSettings.generated.h"
 
-/**
- * Client-side preferences, shown under Mods in the pause menu.
- *
- * Everything here affects only the local interface. Buffer sizes, power draw,
- * the route ceiling and travel timings stay compile-time constants: SML writes
- * configuration to a per-client file, so exposing a gameplay number would let one
- * client disagree with the host. Map markers are deliberately absent for the same
- * reason, since representations are created under HasAuthority.
- */
+/** Host-only marker policy; never changes transport or saved identities. */
+struct FTeleportLogisticsMapPolicy
+{
+    bool Endpoints = false;
+    bool Hubs = true;
+    bool Personnel = true;
+    int32 Limit = 500;
+    FString Channel;
+    bool operator==(const FTeleportLogisticsMapPolicy& Other) const
+    {
+        return Endpoints == Other.Endpoints && Hubs == Other.Hubs &&
+            Personnel == Other.Personnel && Limit == Other.Limit && Channel == Other.Channel;
+    }
+};
+
+/** Local interface preferences and explicitly host-authoritative map settings. */
 UCLASS()
 class TELEPORTLOGISTICS_API UTeleportLogisticsConfig : public UModConfiguration
 {
     GENERATED_BODY()
   public:
     UTeleportLogisticsConfig();
+    static FTeleportLogisticsMapPolicy MapPolicy(const UObject *Context);
+    /** Update the host's live config; the authoritative subsystem applies it on its next poll. */
+    static bool SetMapPolicy(const UObject *Context, const FTeleportLogisticsMapPolicy &Policy);
 
     /** Seconds between snapshot polls while an interaction window is open. */
     static float RefreshSeconds(const UObject *Context);

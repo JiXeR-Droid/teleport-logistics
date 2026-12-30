@@ -5,6 +5,7 @@
 #include "UObject/ConstructorHelpers.h"
 #include "Configuration/Properties/ConfigPropertyBool.h"
 #include "Configuration/Properties/ConfigPropertyFloat.h"
+#include "Configuration/Properties/ConfigPropertyString.h"
 #include "Configuration/Properties/ConfigPropertySection.h"
 #include "Configuration/Properties/WidgetExtension/CP_Float.h"
 #include "Configuration/Properties/WidgetExtension/CP_Section.h"
@@ -69,8 +70,8 @@ UTeleportLogisticsConfig::UTeleportLogisticsConfig()
     ConfigId = ::ConfigId();
     DisplayName = NSLOCTEXT("TeleportLogistics", "ConfigName", "Teleport Logistics");
     Description = NSLOCTEXT("TeleportLogistics", "ConfigDescription",
-                            "Interface preferences. These apply to your game only and never change "
-                            "transport, power draw or travel timings.");
+                            "Interface preferences. Map settings apply to everyone on the host. "
+                            "No settings here change transport, power draw or travel timings.");
 
     const TCHAR *Properties = TEXT("/SML/Interface/UI/Menu/Mods/ConfigProperties/");
     auto *Section = Cast<UConfigPropertySection>(
@@ -160,7 +161,85 @@ UTeleportLogisticsConfig::UTeleportLogisticsConfig()
     LogisticsTab->Value = LogisticsTab->DefaultValue;
     Section->SectionProperties.Add(LogisticsTabKey, LogisticsTab);
 
+    // These settings are read only by the authoritative world. The host can
+    // change them in Mod settings even while the map is closed.
+    const auto AddMapToggle = [&](const TCHAR *Key, const FText &Name, const FText &Tip, bool Default) {
+        auto *Toggle = Cast<UConfigPropertyBool>(Make(Key, BoolClass));
+        Toggle->DisplayName = Name;
+        Toggle->Tooltip = Tip;
+        Toggle->DefaultValue = Default;
+        Toggle->Value = Default;
+        Section->SectionProperties.Add(Key, Toggle);
+    };
+    AddMapToggle(TEXT("MapEndpoints"), INVTEXT("Map: item and fluid teleporters (host)"),
+        INVTEXT("Register actual map markers for item and fluid endpoints. Off removes them without changing logistics."), false);
+    AddMapToggle(TEXT("MapHubs"), INVTEXT("Map: logistics hubs (host)"),
+        INVTEXT("Show logistics hubs within the selected channel and shared marker limit."), true);
+    AddMapToggle(TEXT("MapPersonnel"), INVTEXT("Map: personnel teleporters (host)"),
+        INVTEXT("Show personnel teleporters independently of logistics endpoints and hubs."), true);
+    auto *Limit = Cast<UConfigPropertyFloat>(Make(TEXT("MapMarkerLimit"), FloatClass));
+    Limit->DisplayName = INVTEXT("Map: maximum logistics markers (host)");
+    Limit->Tooltip = INVTEXT("Shared limit for hubs and endpoints, rounded to a whole number. Hubs take priority. Start at 500 or lower.");
+    if (auto *Slider = Cast<UCP_Float>(Limit))
+    {
+        Slider->WidgetType = ECP_FloatWidgetType::CPF_Slider;
+        Slider->MinValue = 0.f;
+        Slider->MaxValue = 1000.f;
+    }
+    Limit->DefaultValue = 500.f;
+    Limit->Value = Limit->DefaultValue;
+    Section->SectionProperties.Add(TEXT("MapMarkerLimit"), Limit);
+
+    auto *Channel = Cast<UConfigPropertyString>(Make(TEXT("MapChannel"),
+        WidgetCapableClass<UConfigPropertyString>(*(FString(Properties) + TEXT("BP_ConfigPropertyString")))));
+    Channel->DisplayName = INVTEXT("Map: filter logistics by hub name (host)");
+    Channel->Tooltip = INVTEXT("Blank means all networks. Enter the exact hub name or Default. Case insensitive. Personnel are unaffected.");
+    Channel->DefaultValue = FString();
+    Channel->Value = Channel->DefaultValue;
+    Section->SectionProperties.Add(TEXT("MapChannel"), Channel);
     RootSection = Section;
+}
+
+FTeleportLogisticsMapPolicy UTeleportLogisticsConfig::MapPolicy(const UObject *Context)
+{
+    FTeleportLogisticsMapPolicy Policy;
+    const auto Read = [Context](const TCHAR *Key, bool Default) {
+        const auto *Value = Property<UConfigPropertyBool>(Context, Key);
+        return Value ? Value->Value : Default;
+    };
+    Policy.Endpoints = Read(TEXT("MapEndpoints"), false);
+    Policy.Hubs = Read(TEXT("MapHubs"), true);
+    Policy.Personnel = Read(TEXT("MapPersonnel"), true);
+    if (const auto *Limit = Property<UConfigPropertyFloat>(Context, TEXT("MapMarkerLimit")))
+        if (FMath::IsFinite(Limit->Value))
+            Policy.Limit = FMath::RoundToInt(FMath::Clamp(Limit->Value, 0.f, 1000.f));
+    if (const auto *Channel = Property<UConfigPropertyString>(Context, TEXT("MapChannel")))
+        Policy.Channel = Channel->Value.TrimStartAndEnd();
+    return Policy;
+}
+
+bool UTeleportLogisticsConfig::SetMapPolicy(const UObject *Context, const FTeleportLogisticsMapPolicy &Policy)
+{
+    const UWorld *World = Context ? Context->GetWorld() : nullptr;
+    if (!World || World->GetNetMode() == NM_Client)
+        return false;
+    auto *Instance = World->GetGameInstance();
+    auto *Manager = Instance ? Instance->GetSubsystem<UConfigManager>() : nullptr;
+    auto *Endpoints = Property<UConfigPropertyBool>(Context, TEXT("MapEndpoints"));
+    auto *Hubs = Property<UConfigPropertyBool>(Context, TEXT("MapHubs"));
+    auto *Personnel = Property<UConfigPropertyBool>(Context, TEXT("MapPersonnel"));
+    auto *Limit = Property<UConfigPropertyFloat>(Context, TEXT("MapMarkerLimit"));
+    auto *Channel = Property<UConfigPropertyString>(Context, TEXT("MapChannel"));
+    if (!Manager || !Endpoints || !Hubs || !Personnel || !Limit || !Channel)
+        return false;
+    // Change only the map preferences. Transport buffers and saved route IDs are untouched.
+    Endpoints->Value = Policy.Endpoints;
+    Hubs->Value = Policy.Hubs;
+    Personnel->Value = Policy.Personnel;
+    Limit->Value = static_cast<float>(FMath::Clamp(Policy.Limit, 0, 1000));
+    Channel->Value = Policy.Channel.TrimStartAndEnd();
+    Manager->MarkConfigurationDirty(::ConfigId());
+    return true;
 }
 
 float UTeleportLogisticsConfig::RefreshSeconds(const UObject *Context)

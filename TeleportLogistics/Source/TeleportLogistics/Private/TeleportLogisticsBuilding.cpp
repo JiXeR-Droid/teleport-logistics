@@ -168,7 +168,7 @@ void ATeleportLogisticsBuilding::EndPlay(const EEndPlayReason::Type Reason)
 }
 bool ATeleportLogisticsBuilding::AddAsRepresentation()
 {
-    if (!HasAuthority())
+    if (!HasAuthority() || !MapMarkerAllowed || !DirectoryActive() || IsBuildableInsideBlueprintDesigner())
         return false;
     // Held rather than looked up. Both of the manager's by-actor calls walk every
     // representation in the world, so refreshing the map cost a pass over the whole
@@ -196,10 +196,18 @@ bool ATeleportLogisticsBuilding::RemoveAsRepresentation()
 {
     if (!HasAuthority())
         return false;
-    // Cleared first: without it a later add would update a marker that no longer exists.
-    Representation.Reset();
+    // This class creates markers only through AddAsRepresentation. No manager
+    // scan for endpoints that never registered a marker.
+    if (!Representation.IsValid())
+        return true;
     if (auto *Manager = AFGActorRepresentationManager::Get(GetWorld()))
-        return Manager->RemoveRepresentationOfActor(this);
+    {
+        if (Manager->RemoveRepresentationOfActor(this) || !Manager->FindActorRepresentation(this))
+        {
+            Representation.Reset();
+            return true;
+        }
+    }
     return false;
 }
 void ATeleportLogisticsBuilding::GetLifetimeReplicatedProps(TArray<FLifetimeProperty> &OutLifetimeProps) const

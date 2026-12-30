@@ -314,7 +314,7 @@ void ATeleportLogisticsSubsystem::RefreshMap()
     // A marker the map manager keeps refusing would otherwise rebuild every label every frame: retries wait a second.
     if (!MapDirty || GetWorld()->GetTimeSeconds() < MapRetryAt)
         return;
-    TArray<TWeakObjectPtr<ATeleportLogisticsBuilding>> Pending;
+    TArray<TWeakObjectPtr<ATeleportLogisticsBuilding>> Pending, Remove;
     {
         FScopeLock Lock(&Mutex);
         MapDirty = false;
@@ -325,6 +325,49 @@ void ATeleportLogisticsSubsystem::RefreshMap()
         ChannelIndices.Reserve(Channels.Num());
         for (int32 I = 0; I < Channels.Num(); ++I)
             ChannelIndices.Add(Channels[I].Id, I);
+        // Deterministic selection: hubs first, then endpoints, stable by saved GUID.
+        // Never register a widget for an excluded building, even on initial load.
+        TArray<FGuid> HubCandidates, EndpointCandidates;
+        const auto MatchesChannel = [&](FGuid Id) {
+            if (MapPolicy.Channel.IsEmpty())
+                return true;
+            const int32 *Index = ChannelIndices.Find(Id);
+            return Index ? Channels[*Index].Name.Equals(MapPolicy.Channel, ESearchCase::IgnoreCase)
+                         : !Id.IsValid() && MapPolicy.Channel.Equals(TEXT("Default"), ESearchCase::IgnoreCase);
+        };
+        if (MapPolicy.Limit > 0 && (MapPolicy.Hubs || MapPolicy.Endpoints))
+            for (const auto &Pair : Buildings)
+            {
+                auto *Building = Pair.Value.Get();
+                if (!Building || !Building->DirectoryActive())
+                    continue;
+                if (auto *Endpoint = Cast<ATeleportLogisticsEndpoint>(Building))
+                {
+                    if (!MapPolicy.Endpoints)
+                        continue;
+                    const int32 *RouteIndex = RouteIndices.Find(Endpoint->RouteId);
+                    if (MapPolicy.Channel.IsEmpty() || (RouteIndex && MatchesChannel(Routes[*RouteIndex].Channel)))
+                        EndpointCandidates.Add(Pair.Key);
+                }
+                else if (MapPolicy.Hubs && MatchesChannel(Pair.Key))
+                    HubCandidates.Add(Pair.Key);
+            }
+        HubCandidates.Sort();
+        EndpointCandidates.Sort();
+        TSet<FGuid> Selected;
+        for (const auto *Candidates : {&HubCandidates, &EndpointCandidates})
+            for (const FGuid &Id : *Candidates)
+            {
+                if (Selected.Num() >= MapPolicy.Limit)
+                    break;
+                Selected.Add(Id);
+            }
+        if (LastMapSelectionCount != Selected.Num())
+        {
+            LastMapSelectionCount = Selected.Num();
+            UE_LOG(LogTeleportLogistics, Log, TEXT("Host map selection: %d logistics markers requested (limit %d)"),
+                LastMapSelectionCount, MapPolicy.Limit);
+        }
         // A hub cannot be dismantled while endpoints use its channel. Clients have no
         // subsystem to ask, so each hub carries the answer.
         TSet<FGuid> UsedChannels;
@@ -344,6 +387,10 @@ void ATeleportLogisticsSubsystem::RefreshMap()
                 Hub->ChannelInUse = !Hub->ChannelInUse;
                 Hub->ForceNetUpdate();
             }
+            const bool Allowed = Selected.Contains(Pair.Key);
+            Building->SetMapMarkerAllowed(Allowed);
+            if (!Allowed && Building->HasRepresentation())
+                Remove.Add(Building);
             FText Text;
             if (auto *Endpoint = Cast<ATeleportLogisticsEndpoint>(Building))
             {
@@ -361,7 +408,8 @@ void ATeleportLogisticsSubsystem::RefreshMap()
                 const bool Items = Endpoint->Medium == ETeleportLogisticsMedium::Items;
                 const FText Kind = Items ? (Endpoint->Input ? LOCTEXT("MapItemsInput", "Item Teleporter (In)") : LOCTEXT("MapItemsOutput", "Item Teleporter (Out)"))
                                          : (Endpoint->Input ? LOCTEXT("MapFluidInput", "Fluid Teleporter (In)") : LOCTEXT("MapFluidOutput", "Fluid Teleporter (Out)"));
-                Text = FText::Format(Endpoint->Enabled ? INVTEXT("{0} / {1} / {2}") : LOCTEXT("MapDisabled", "{0} / {1} [DISABLED] / {2}"),
+                if (Allowed)
+                    Text = FText::Format(Endpoint->Enabled ? INVTEXT("{0} / {1} / {2}") : LOCTEXT("MapDisabled", "{0} / {1} [DISABLED] / {2}"),
                                      RoutePath.IsEmpty() ? LOCTEXT("Unassigned", "Unassigned") : RoutePath, Kind,
                                      FText::FromString(Building->Label));
                 // Replicated, and a rename or pause reaches here without anything else waking the endpoint.
@@ -372,12 +420,14 @@ void ATeleportLogisticsSubsystem::RefreshMap()
                     Endpoint->ForceNetUpdate();
                 }
             }
-            else
+            else if (Allowed)
             {
                 Text = LOCTEXT("TitleHub", "Teleporter Hub");
                 if (const int32 *ChannelIndex = ChannelIndices.Find(Building->TeleporterId))
                     Text = RoutePathText(Text, Channels[*ChannelIndex].Name);
             }
+            if (!Allowed)
+                continue;
             // Only markers whose text changed. Every placement, toggle and rename marks
             // the map, and updating every marker for each one cost a pass over the network.
             if (SameText(Text, Building->MapLabel) && Building->HasRepresentation())
@@ -388,15 +438,49 @@ void ATeleportLogisticsSubsystem::RefreshMap()
     }
     // Manager callbacks must never run inside the transport lock. Retry if world setup is incomplete.
     ATeleportLogisticsTravelHub::RefreshHubNames(Channels);
+    const bool PersonnelReady = ATeleportLogisticsTravelHub::RefreshMapMarkers(GetWorld(), MapPolicy.Personnel);
+    // Remove before adding: changing the filter cannot transiently double the budget.
+    // If removal fails, defer additions until the next pass.
+    for (const auto &Weak : Remove)
+        if (auto *Building = Weak.Get(); Building && !Building->RemoveAsRepresentation())
+        {
+            MapDirty = true;
+            MapRetryAt = GetWorld()->GetTimeSeconds() + 1.0;
+        }
+    if (MapDirty)
+    {
+        // The desired text was cached before manager operations; force pending
+        // updates to be attempted again, even when they already have a marker.
+        for (const auto &Weak : Pending)
+            if (auto *Building = Weak.Get())
+                Building->MapLabel = FText::GetEmpty();
+        return;
+    }
+    int32 NewMarkers = 0;
     for (const auto &Weak : Pending)
         if (auto *Building = Weak.Get())
+        {
+            if (!Building->HasRepresentation() && NewMarkers >= 100)
+            {
+                // Spread the initial creation burst over multiple refreshes.
+                MapDirty = true;
+                MapRetryAt = FMath::Max(MapRetryAt, GetWorld()->GetTimeSeconds() + 0.25);
+                continue;
+            }
+            if (!Building->HasRepresentation())
+                ++NewMarkers;
             if (!Building->UpdateRepresentation())
             {
-                // Cleared so the next pass retries this marker.
                 Building->MapLabel = FText::GetEmpty();
                 MapDirty = true;
                 MapRetryAt = GetWorld()->GetTimeSeconds() + 1.0;
             }
+        }
+    if (!PersonnelReady)
+    {
+        MapDirty = true;
+        MapRetryAt = GetWorld()->GetTimeSeconds() + 1.0;
+    }
 }
 void ATeleportLogisticsSubsystem::Tick(float Dt)
 {
@@ -415,6 +499,19 @@ void ATeleportLogisticsSubsystem::Tick(float Dt)
         BlueprintRouteIds.Reset();
     }
     ATeleportLogisticsEndpoint::LogThroughput = UTeleportLogisticsConfig::LogThroughput(this);
+    if (GetWorld()->GetTimeSeconds() >= NextMapPolicyPoll)
+    {
+        NextMapPolicyPoll = GetWorld()->GetTimeSeconds() + 1.0;
+        const auto Current = UTeleportLogisticsConfig::MapPolicy(this);
+        if (!(Current == MapPolicy))
+        {
+            MapPolicy = Current;
+            MapDirty = true;
+            MapRetryAt = 0.0;
+            UE_LOG(LogTeleportLogistics, Log, TEXT("Host map policy: endpoints=%d hubs=%d personnel=%d limit=%d channel=%s"),
+                MapPolicy.Endpoints, MapPolicy.Hubs, MapPolicy.Personnel, MapPolicy.Limit, *MapPolicy.Channel);
+        }
+    }
     RefreshMap();
     FScopeLock Lock(&Mutex);
     if (Dirty)

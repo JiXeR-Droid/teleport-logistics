@@ -106,6 +106,8 @@ class TELEPORTLOGISTICS_API UTeleportLogisticsWidget : public UFGInteractWidget
     void Section(const TSharedRef<SVerticalBox> &List, const FText &Title, TFunction<int32()> Count, bool &Folded, const TSharedRef<SWidget> &Body);
     TSharedRef<SWidget> BuildMetrics();
     TSharedRef<SWidget> ChannelPicker();
+    TSharedRef<SWidget> MapOptions();
+    bool CanEditMapOptions() const;
     const FTeleportLogisticsRoute *FindRoute(FGuid Id) const;
     const FTeleportLogisticsRoute *Selected() const;
     const FTeleportLogisticsRoute *PreviewRoute() const;

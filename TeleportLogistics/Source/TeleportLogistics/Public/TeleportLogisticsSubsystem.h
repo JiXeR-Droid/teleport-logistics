@@ -3,6 +3,7 @@
 #include "Subsystem/ModSubsystem.h"
 #include "FGSaveInterface.h"
 #include "TeleportLogisticsTypes.h"
+#include "TeleportLogisticsSettings.h"
 #include "Core/TeleportLogisticsScheduler.h"
 #include "TeleportLogisticsSubsystem.generated.h"
 
@@ -96,6 +97,9 @@ class TELEPORTLOGISTICS_API ATeleportLogisticsSubsystem : public AModSubsystem, 
                                               FTeleportLogisticsSnapshot S) const;
     bool Dirty = true;
     bool MapDirty = true;
+    FTeleportLogisticsMapPolicy MapPolicy;
+    double NextMapPolicyPoll = 0.0;
+    int32 LastMapSelectionCount = -1;
     double MapRetryAt = 0.0; // world time; set when a marker could not be added yet
     void RefreshMap();
     void Reindex();
