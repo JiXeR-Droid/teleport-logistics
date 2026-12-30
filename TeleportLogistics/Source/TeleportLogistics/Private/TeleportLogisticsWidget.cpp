@@ -1,4 +1,5 @@
 #include "TeleportLogisticsWidget.h"
+#include "Core/TeleportLogisticsNaturalOrder.h"
 #include "TeleportLogisticsAsset.h"
 #include "TeleportLogisticsSettings.h"
 #include "TeleportLogisticsLog.h"
@@ -416,7 +417,16 @@ TSharedRef<SWidget> UTeleportLogisticsWidget::ChannelPicker()
         .IsEnabled_Lambda([this] { return !Pending && Data.ContextAvailable; })
         .OnGetMenuContent_Lambda([this] {
             auto List = SNew(SVerticalBox);
-            for (const auto &C : Data.Channels)
+            auto Sorted = Data.Channels;
+            Sorted.Sort([](const FTeleportLogisticsChannel &A, const FTeleportLogisticsChannel &B) {
+                // Keep the special unmanaged Default channel first, then sort names.
+                if (A.Id.IsValid() != B.Id.IsValid())
+                    return !A.Id.IsValid();
+                const int Order = teleport_logistics::NaturalCompare(*A.Name, *B.Name,
+                    [](TCHAR C) { return FChar::ToLower(C); });
+                return Order == 0 ? A.Id < B.Id : Order < 0;
+            });
+            for (const auto &C : Sorted)
                 List->AddSlot().AutoHeight()
                     [SNew(SButton)
                          .ButtonStyle(&ButtonStyle())
@@ -1030,8 +1040,19 @@ void UTeleportLogisticsWidget::RenderLists()
             (!Search.IsEmpty() && !R.Name.Contains(Search, ESearchCase::IgnoreCase)))
             continue;
         Visible.Add(R.Id);
-        Key += R.Id.ToString() + R.Name;
     }
+    Visible.Sort([this](const FGuid &A, const FGuid &B) {
+        const auto *RA = FindRoute(A);
+        const auto *RB = FindRoute(B);
+        if (!RA || !RB)
+            return RA != nullptr && RB == nullptr;
+        const int Order = teleport_logistics::NaturalCompare(*RA->Name, *RB->Name,
+            [](TCHAR C) { return FChar::ToLower(C); });
+        return Order == 0 ? A < B : Order < 0;
+    });
+    for (const FGuid &Id : Visible)
+        if (const auto *R = FindRoute(Id))
+            Key += R->Id.ToString() + R->Name;
     VisibleRouteCount = Visible.Num();
     const bool IsHub = Cast<ATeleportLogisticsHub>(Context) != nullptr;
     if (IsHub)
