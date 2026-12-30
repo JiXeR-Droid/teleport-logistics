@@ -1,5 +1,4 @@
 #include "TeleportLogisticsWidget.h"
-#include "Core/TeleportLogisticsNaturalOrder.h"
 #include "TeleportLogisticsAsset.h"
 #include "TeleportLogisticsSettings.h"
 #include "TeleportLogisticsLog.h"
@@ -33,6 +32,7 @@
 #include "Input/Reply.h"
 #include "Brushes/SlateRoundedBoxBrush.h"
 #include "InputCoreTypes.h"
+#include "Misc/ComparisonUtility.h"
 #include "Framework/Application/SlateApplication.h"
 
 #define LOCTEXT_NAMESPACE "TeleportLogistics"
@@ -417,16 +417,7 @@ TSharedRef<SWidget> UTeleportLogisticsWidget::ChannelPicker()
         .IsEnabled_Lambda([this] { return !Pending && Data.ContextAvailable; })
         .OnGetMenuContent_Lambda([this] {
             auto List = SNew(SVerticalBox);
-            auto Sorted = Data.Channels;
-            Sorted.Sort([](const FTeleportLogisticsChannel &A, const FTeleportLogisticsChannel &B) {
-                // Keep the special unmanaged Default channel first, then sort names.
-                if (A.Id.IsValid() != B.Id.IsValid())
-                    return !A.Id.IsValid();
-                const int Order = teleport_logistics::NaturalCompare(*A.Name, *B.Name,
-                    [](TCHAR C) { return FChar::ToLower(C); });
-                return Order == 0 ? A.Id < B.Id : Order < 0;
-            });
-            for (const auto &C : Sorted)
+            for (const auto &C : Data.Channels)
                 List->AddSlot().AutoHeight()
                     [SNew(SButton)
                          .ButtonStyle(&ButtonStyle())
@@ -981,6 +972,15 @@ void UTeleportLogisticsWidget::Receive(const FTeleportLogisticsSnapshot &Snapsho
     LastReceivedRequestId = Snapshot.RequestId;
     const bool Completed = Pending && Snapshot.MutationRevision != Data.MutationRevision;
     Data = Snapshot;
+    // Every list shows these in this order: by name, Mine 2 before Mine 10, with Default (no id) first.
+    const auto ByName = [](const auto &A, const auto &B) {
+        const int32 Order = UE::ComparisonUtility::CompareNaturalOrder(*A.Name, *B.Name);
+        return Order == 0 ? A.Id < B.Id : Order < 0;
+    };
+    Data.Channels.Sort([&ByName](const auto &A, const auto &B) {
+        return A.Id.IsValid() == B.Id.IsValid() ? ByName(A, B) : !A.Id.IsValid();
+    });
+    Data.Routes.Sort(ByName);
     // Only accept the page the newest request asked for. A snapshot still in flight when
     // the player pages would otherwise pull the view straight back to where it was.
     if (Snapshot.RequestId == NextRequestId && RequestedPage == Page)
@@ -1040,19 +1040,8 @@ void UTeleportLogisticsWidget::RenderLists()
             (!Search.IsEmpty() && !R.Name.Contains(Search, ESearchCase::IgnoreCase)))
             continue;
         Visible.Add(R.Id);
+        Key += R.Id.ToString() + R.Name;
     }
-    Visible.Sort([this](const FGuid &A, const FGuid &B) {
-        const auto *RA = FindRoute(A);
-        const auto *RB = FindRoute(B);
-        if (!RA || !RB)
-            return RA != nullptr && RB == nullptr;
-        const int Order = teleport_logistics::NaturalCompare(*RA->Name, *RB->Name,
-            [](TCHAR C) { return FChar::ToLower(C); });
-        return Order == 0 ? A < B : Order < 0;
-    });
-    for (const FGuid &Id : Visible)
-        if (const auto *R = FindRoute(Id))
-            Key += R->Id.ToString() + R->Name;
     VisibleRouteCount = Visible.Num();
     const bool IsHub = Cast<ATeleportLogisticsHub>(Context) != nullptr;
     if (IsHub)
