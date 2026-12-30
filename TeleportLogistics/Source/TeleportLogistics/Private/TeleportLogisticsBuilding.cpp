@@ -196,19 +196,13 @@ bool ATeleportLogisticsBuilding::RemoveAsRepresentation()
 {
     if (!HasAuthority())
         return false;
-    // This class creates markers only through AddAsRepresentation. No manager
-    // scan for endpoints that never registered a marker.
-    if (!Representation.IsValid())
-        return true;
-    if (auto *Manager = AFGActorRepresentationManager::Get(GetWorld()))
-    {
-        if (Manager->RemoveRepresentationOfActor(this) || !Manager->FindActorRepresentation(this))
-        {
-            Representation.Reset();
-            return true;
-        }
-    }
-    return false;
+    // By actor, though that walks every marker in the world: RemoveRepresentation leaves the marker on
+    // the replicated list, so clients keep it and the manager refuses this building another.
+    if (auto *Manager = AFGActorRepresentationManager::Get(GetWorld()); Manager && Representation.IsValid())
+        Manager->RemoveRepresentationOfActor(this);
+    // Without this a later add would update a marker that no longer exists.
+    Representation.Reset();
+    return true;
 }
 void ATeleportLogisticsBuilding::GetLifetimeReplicatedProps(TArray<FLifetimeProperty> &OutLifetimeProps) const
 {

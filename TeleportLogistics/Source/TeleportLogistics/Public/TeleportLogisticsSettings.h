@@ -3,22 +3,26 @@
 #include "Configuration/ModConfiguration.h"
 #include "TeleportLogisticsSettings.generated.h"
 
-/** Host-only marker policy; never changes transport or saved identities. */
+/** What the host puts on the map, for everyone. */
 struct FTeleportLogisticsMapPolicy
 {
-    bool Endpoints = false;
+    static constexpr int32 MaxLimit = 10000;
+    bool Endpoints = true;
     bool Hubs = true;
     bool Personnel = true;
-    int32 Limit = 500;
-    FString Channel;
-    bool operator==(const FTeleportLogisticsMapPolicy& Other) const
-    {
-        return Endpoints == Other.Endpoints && Hubs == Other.Hubs &&
-            Personnel == Other.Personnel && Limit == Other.Limit && Channel == Other.Channel;
-    }
+    /** Hubs and endpoints together. Unreal's UI crashes at 65,536 animation entries, and one network reached that
+     *  with about 18,000 markers. */
+    int32 Limit = 5000;
+    bool operator==(const FTeleportLogisticsMapPolicy &) const = default;
 };
 
-/** Local interface preferences and explicitly host-authoritative map settings. */
+/**
+ * Client-side preferences, and which map markers the host creates.
+ *
+ * Buffer sizes, power draw, the route ceiling and travel timings stay compile-time constants: SML writes
+ * configuration to a per-client file, so exposing a gameplay number would let one client disagree with the host.
+ * Only the host reads the map settings, since representations are created under HasAuthority.
+ */
 UCLASS()
 class TELEPORTLOGISTICS_API UTeleportLogisticsConfig : public UModConfiguration
 {
@@ -26,7 +30,7 @@ class TELEPORTLOGISTICS_API UTeleportLogisticsConfig : public UModConfiguration
   public:
     UTeleportLogisticsConfig();
     static FTeleportLogisticsMapPolicy MapPolicy(const UObject *Context);
-    /** Update the host's live config; the authoritative subsystem applies it on its next poll. */
+    /** Changes and saves the host's settings; the subsystem applies them on its next poll. */
     static bool SetMapPolicy(const UObject *Context, const FTeleportLogisticsMapPolicy &Policy);
 
     /** Seconds between snapshot polls while an interaction window is open. */

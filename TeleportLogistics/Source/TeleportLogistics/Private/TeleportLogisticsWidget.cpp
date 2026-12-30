@@ -28,6 +28,7 @@
 #include "Widgets/Input/SCheckBox.h"
 #include "Widgets/Input/SSpinBox.h"
 #include "Engine/World.h"
+#include "TeleportLogisticsSubsystem.h"
 #include "Widgets/Input/SEditableTextBox.h"
 #include "Widgets/Notifications/SProgressBar.h"
 #include "Widgets/Images/SImage.h"
@@ -411,6 +412,28 @@ void UTeleportLogisticsWidget::SelectRoute(FGuid Id)
     RenderLists();
     Refresh();
 }
+TSharedRef<SWidget> UTeleportLogisticsWidget::ChannelList(bool OfferAll, TOptional<FGuid> Chosen, TFunction<void(TOptional<FGuid>)> Pick)
+{
+    auto List = SNew(SVerticalBox);
+    const auto Add = [&](const TOptional<FGuid> &Id, const FText &Name) {
+        List->AddSlot().AutoHeight()
+            [SNew(SButton)
+                 .ButtonStyle(&ButtonStyle())
+                 .ContentPadding(FMargin(10, 5))
+                 .OnClicked_Lambda([Pick, Id] {
+                     Pick(Id);
+                     return FReply::Handled();
+                 })[Line(Name, 15, Chosen == Id ? FicsitOrange : TextPrimary)]];
+    };
+    if (OfferAll)
+        Add({}, LOCTEXT("TravelAllHubs", "All hubs"));
+    for (const auto &C : Data.Channels)
+        Add(C.Id, ChannelName(C.Id));
+    if (Data.Channels.IsEmpty())
+        List->AddSlot().AutoHeight()[Text(LOCTEXT("Connecting", "Connecting…"))];
+    return SNew(SBox).WidthOverride(310).MaxDesiredHeight(
+        300)[SNew(SScrollBox) + SScrollBox::Slot()[List]];
+}
 TSharedRef<SWidget> UTeleportLogisticsWidget::ChannelPicker()
 {
     return SNew(SComboButton)
@@ -418,110 +441,98 @@ TSharedRef<SWidget> UTeleportLogisticsWidget::ChannelPicker()
         .ContentPadding(FMargin(9, 4))
         .IsEnabled_Lambda([this] { return !Pending && Data.ContextAvailable; })
         .OnGetMenuContent_Lambda([this] {
-            auto List = SNew(SVerticalBox);
-            for (const auto &C : Data.Channels)
-                List->AddSlot().AutoHeight()
-                    [SNew(SButton)
-                         .ButtonStyle(&ButtonStyle())
-                         .ContentPadding(FMargin(10, 5))
-                         .OnClicked_Lambda([this, Id = C.Id] {
-                             SelectedChannel = Id;
-                             SelectedRoute.Invalidate();
-                             Page = PortalPage = 0;
-                             RouteField->SetText(FText::GetEmpty());
-                             StageChanges();
-                             LastListKey.Empty();
-                             RenderLists();
-                             Refresh();
-                             FSlateApplication::Get().DismissAllMenus();
-                             return FReply::Handled();
-                         })[Line(ChannelName(C.Id), 15, SelectedChannel == C.Id ? FicsitOrange : TextPrimary)]];
-            if (Data.Channels.IsEmpty())
-                List->AddSlot().AutoHeight()[Text(LOCTEXT("Connecting", "Connecting…"))];
-            return SNew(SBox).WidthOverride(310).MaxDesiredHeight(
-                300)[SNew(SScrollBox) + SScrollBox::Slot()[List]];
+            return ChannelList(false, SelectedChannel, [this](TOptional<FGuid> Id) {
+                SelectedChannel = Id.Get(FGuid());
+                SelectedRoute.Invalidate();
+                Page = PortalPage = 0;
+                RouteField->SetText(FText::GetEmpty());
+                StageChanges();
+                LastListKey.Empty();
+                RenderLists();
+                Refresh();
+                FSlateApplication::Get().DismissAllMenus();
+            });
         })
         .ButtonContent()[Live([this] { return ChannelName(SelectedChannel); })];
 }
-bool UTeleportLogisticsWidget::CanEditMapOptions() const
+ATeleportLogisticsSubsystem *UTeleportLogisticsWidget::MapHost() const
 {
+    // The host makes the markers for everyone, so only its own player can change them: in single player, or when
+    // hosting. The subsystem exists on the server alone.
     const auto *World = GetWorld();
-    // No remote RPC: only the listen-server host or offline player may edit
-    // settings which affect the representation manager for everyone.
-    return World && World->GetNetMode() != NM_Client && !IsRunningDedicatedServer();
+    return World && World->GetNetMode() != NM_Client ? ATeleportLogisticsSubsystem::Get(GetWorld()) : nullptr;
 }
 TSharedRef<SWidget> UTeleportLogisticsWidget::MapOptions()
 {
     return SNew(SComboButton)
         .ButtonStyle(&ButtonStyle())
-        .ContentPadding(FMargin(9, 5))
-        .Visibility_Lambda([this] {
-            return CanEditMapOptions() ? EVisibility::Visible : EVisibility::Collapsed;
-        })
-        .IsEnabled_Lambda([this] { return CanEditMapOptions() && !Pending; })
-        .OnGetMenuContent_Lambda([this] {
-            auto Draft = MakeShared<FTeleportLogisticsMapPolicy>(UTeleportLogisticsConfig::MapPolicy(this));
-            auto Filter = SNew(SEditableTextBox)
-                .Style(&InputStyle())
-                .Text(FText::FromString(Draft->Channel))
-                .HintText(INVTEXT("All hubs (blank)"));
-            auto Error = SNew(STextBlock).Font(Font(12)).ColorAndOpacity(ErrorColor);
-            auto List = SNew(SVerticalBox);
-            List->AddSlot().AutoHeight().Padding(0, 0, 0, 8)[Text(INVTEXT("MAP MARKERS (HOST)"), 16, FicsitOrange, true)];
-            const auto AddToggle = [List, Draft](const FText &Name, bool FTeleportLogisticsMapPolicy::*Member) {
-                List->AddSlot().AutoHeight().Padding(0, 3)
-                    [SNew(SCheckBox)
-                         .IsChecked_Lambda([Draft, Member] {
-                             return ((*Draft).*Member) ? ECheckBoxState::Checked : ECheckBoxState::Unchecked;
-                         })
-                         .OnCheckStateChanged_Lambda([Draft, Member](ECheckBoxState State) {
-                             (*Draft).*Member = State == ECheckBoxState::Checked;
-                         })[Text(Name, 14)]];
-            };
-            AddToggle(INVTEXT("Item and fluid teleporters"), &FTeleportLogisticsMapPolicy::Endpoints);
-            AddToggle(INVTEXT("Logistics hubs"), &FTeleportLogisticsMapPolicy::Hubs);
-            AddToggle(INVTEXT("Personnel teleporters"), &FTeleportLogisticsMapPolicy::Personnel);
-            List->AddSlot().AutoHeight().Padding(0, 10, 0, 4)[Text(INVTEXT("Logistics marker limit (0–1000)"), 13, TextMuted)];
-            List->AddSlot().AutoHeight()
-                [SNew(SSpinBox<int32>)
-                     .MinValue(0).MaxValue(1000).MinSliderValue(0).MaxSliderValue(1000)
-                     .Value_Lambda([Draft] { return Draft->Limit; })
-                     .OnValueChanged_Lambda([Draft](int32 Value) { Draft->Limit = FMath::Clamp(Value, 0, 1000); })
-                     .OnValueCommitted_Lambda([Draft](int32 Value, ETextCommit::Type) {
-                         Draft->Limit = FMath::Clamp(Value, 0, 1000);
-                     })];
-            List->AddSlot().AutoHeight().Padding(0, 10, 0, 4)[Text(INVTEXT("Filter by exact hub/channel name"), 13, TextMuted)];
-            List->AddSlot().AutoHeight()[Filter];
-            List->AddSlot().AutoHeight().Padding(0, 6)
-                [SNew(SHorizontalBox)
-                 + SHorizontalBox::Slot().FillWidth(1).Padding(0, 0, 4, 0)
-                    [Action(INVTEXT("Use selected channel"), [this, Filter] {
-                        Filter->SetText(SelectedChannel.IsValid() ? ChannelName(SelectedChannel) : INVTEXT("Default"));
-                        return FReply::Handled();
-                    }, [this] { return Data.ContextAvailable; })]
-                 + SHorizontalBox::Slot().AutoWidth()
-                    [Action(INVTEXT("All hubs"), [Filter] {
-                        Filter->SetText(FText::GetEmpty());
-                        return FReply::Handled();
-                    })]];
-            List->AddSlot().AutoHeight().Padding(0, 3)[Text(
-                INVTEXT("Hubs count toward the shared limit first. Map settings never change a transport assignment."),
-                12, TextMuted)];
-            List->AddSlot().AutoHeight()[Error];
-            List->AddSlot().AutoHeight().Padding(0, 8, 0, 0)
-                [Action(INVTEXT("Apply map settings"), [this, Draft, Filter, Error] {
-                    Draft->Channel = Filter->GetText().ToString().TrimStartAndEnd();
-                    if (!CanEditMapOptions() || !UTeleportLogisticsConfig::SetMapPolicy(this, *Draft))
-                    {
-                        Error->SetText(INVTEXT("Map settings are unavailable. Only the host may apply them."));
-                        return FReply::Handled();
-                    }
-                    FSlateApplication::Get().DismissAllMenus();
-                    return FReply::Handled();
-                }, [this] { return CanEditMapOptions(); }, true)];
-            return SNew(SBox).WidthOverride(385)[Surface(List, Panel, FMargin(12))];
-        })
-        .ButtonContent()[Text(INVTEXT("Map markers"), 14)];
+        .ContentPadding(FMargin(10, 5))
+        .Visibility_Lambda([this] { return MapHost() ? EVisibility::Visible : EVisibility::Collapsed; })
+        .OnGetMenuContent_Lambda([this] { return MapMenu(); })
+        .ButtonContent()[Text(LOCTEXT("MapMarkers", "Map markers"), 14)];
+}
+TSharedRef<SWidget> UTeleportLogisticsWidget::MapMenu()
+{
+    struct FDraft
+    {
+        FTeleportLogisticsMapPolicy Policy;
+        TOptional<FGuid> Filter;
+    };
+    auto Draft = MakeShared<FDraft>();
+    Draft->Policy = UTeleportLogisticsConfig::MapPolicy(this);
+    if (const auto *Host = MapHost())
+        Draft->Filter = Host->GetMapFilter();
+    auto List = SNew(SVerticalBox);
+    const auto AddToggle = [&](const FText &Name, bool FTeleportLogisticsMapPolicy::*Member) {
+        List->AddSlot().AutoHeight().Padding(0, 0, 0, 6)
+            [SNew(SCheckBox)
+                 .IsChecked_Lambda([Draft, Member] { return Draft->Policy.*Member ? ECheckBoxState::Checked : ECheckBoxState::Unchecked; })
+                 .OnCheckStateChanged_Lambda([Draft, Member](ECheckBoxState State) { Draft->Policy.*Member = State == ECheckBoxState::Checked; })
+                 .Padding(FMargin(8, 0, 0, 0))[Text(Name, 14)]];
+    };
+    AddToggle(LOCTEXT("MapShowEndpoints", "Item and Fluid Teleporters"), &FTeleportLogisticsMapPolicy::Endpoints);
+    AddToggle(LOCTEXT("MapShowHubs", "Teleporter Hubs"), &FTeleportLogisticsMapPolicy::Hubs);
+    AddToggle(LOCTEXT("MapShowPersonnel", "Personnel Teleporters"), &FTeleportLogisticsMapPolicy::Personnel);
+    List->AddSlot().AutoHeight()[SNew(SBox).HeightOverride(8)];
+    TSharedPtr<SComboButton> Filter;
+    SAssignNew(Filter, SComboButton)
+        .ButtonStyle(&ButtonStyle())
+        .ContentPadding(FMargin(9, 4))
+        .ButtonContent()[Live([this, Draft] {
+            return Draft->Filter ? ChannelName(*Draft->Filter) : LOCTEXT("TravelAllHubs", "All hubs");
+        })];
+    Filter->SetOnGetMenuContent(FOnGetContent::CreateLambda([this, Draft, Weak = TWeakPtr<SComboButton>(Filter)] {
+        return ChannelList(true, Draft->Filter, [Draft, Weak](TOptional<FGuid> Id) {
+            Draft->Filter = Id;
+            if (const auto Button = Weak.Pin())
+                Button->SetIsOpen(false);
+        });
+    }));
+    Group(List, LOCTEXT("MapHeadHub", "ONLY THIS HUB (UNTIL YOU QUIT)"), Filter.ToSharedRef());
+    Group(List, LOCTEXT("MapHeadLimit", "MARKER LIMIT"),
+          SNew(SSpinBox<int32>)
+              .Font(Font(14))
+              .MinValue(0)
+              .MaxValue(FTeleportLogisticsMapPolicy::MaxLimit)
+              .Value_Lambda([Draft] { return Draft->Policy.Limit; })
+              .OnValueChanged_Lambda([Draft](int32 Value) { Draft->Policy.Limit = Value; }));
+    List->AddSlot().AutoHeight().Padding(0, 0, 0, 10)[Live(
+        [this] {
+            const auto *Host = MapHost();
+            return Host ? FText::Format(LOCTEXT("MapShown", "{0} of {1} markers shown, not counting Personnel Teleporters"),
+                                        TeleportLogisticsNumber(Host->MapShown), TeleportLogisticsNumber(Host->MapWanted)) : FText::GetEmpty();
+        },
+        12, TextMuted)];
+    List->AddSlot().AutoHeight()[Action(
+        LOCTEXT("ApplyChanges", "Apply changes"),
+        [this, Draft] {
+            if (auto *Host = MapHost(); Host && UTeleportLogisticsConfig::SetMapPolicy(this, Draft->Policy))
+                Host->SetMapFilter(Draft->Filter);
+            FSlateApplication::Get().DismissAllMenus();
+            return FReply::Handled();
+        },
+        [] { return true; }, true)];
+    return SNew(SBox).WidthOverride(340)[Surface(List, Panel, FMargin(14))];
 }
 TSharedRef<SWidget> UTeleportLogisticsWidget::BuildRoutes()
 {

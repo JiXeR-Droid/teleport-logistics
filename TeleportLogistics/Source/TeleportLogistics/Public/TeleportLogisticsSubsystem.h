@@ -66,6 +66,17 @@ class TELEPORTLOGISTICS_API ATeleportLogisticsSubsystem : public AModSubsystem, 
     {
         MapDirty = true;
     }
+    /** The one channel whose hub and endpoints are on the map, or unset for all. An invalid id is Default. The host's,
+     *  for this session: it is not saved. */
+    const TOptional<FGuid> &GetMapFilter() const { return MapFilter; }
+    void SetMapFilter(const TOptional<FGuid> &Channel)
+    {
+        MapFilter = Channel;
+        MapDirty = true;
+    }
+    /** Hubs and endpoints chosen for the map, and how many there would be without the limit. */
+    int32 MapShown = 0;
+    int32 MapWanted = 0;
     static bool ValidName(const FString &Name);
     /** Called as a blueprint is placed, in the world or in a designer. Each copy of a hub
      *  gets a new identity and new route ids, and the endpoints placed with it follow. */
@@ -99,8 +110,11 @@ class TELEPORTLOGISTICS_API ATeleportLogisticsSubsystem : public AModSubsystem, 
     bool MapDirty = true;
     FTeleportLogisticsMapPolicy MapPolicy;
     double NextMapPolicyPoll = 0.0;
-    int32 LastMapSelectionCount = -1;
+    TOptional<FGuid> MapFilter;
+    /** Markers to add or rename, a few each tick. */
+    TSet<TWeakObjectPtr<ATeleportLogisticsBuilding>> MapPending;
     double MapRetryAt = 0.0; // world time; set when a marker could not be added yet
     void RefreshMap();
+    void UpdateMarkers();
     void Reindex();
 };

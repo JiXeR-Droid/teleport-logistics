@@ -123,7 +123,7 @@ class TELEPORTLOGISTICS_API ATeleportLogisticsBuilding : public AFGBuildableFact
   private:
     FTimerHandle RegistrationTimer;
     bool NetworkRegistered = false;
-    bool MapMarkerAllowed = false; // transient; fail closed until the host selects this marker
+    bool MapMarkerAllowed = false; // set by the subsystem's RefreshMap; no marker before then
   protected:
     void ApplyPowerVisual(bool HasPower);
     /** Re-applies the last visual state with freshly looked-up material slots. */
